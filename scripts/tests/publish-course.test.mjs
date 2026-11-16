@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { activitiesToReplace, checkChapterOrder, dayTitles, deletePage, loadChapters, openSection, pagesToReplace, pagesToResume, renameSection, selectDays, setSourceCode, uploadCheckpointFile, waitForCheckpointUpload } from "../publish-course.mjs";
+import { activitiesToReplace, checkChapterOrder, dayTitles, deleteCourseSection, deletePage, discoverModules, loadChapters, openSection, pagesToReplace, pagesToResume, PUBLISH, renameSection, sectionsToDelete, selectDays, setSourceCode, uploadCheckpointFile, waitForCheckpointUpload } from "../publish-course.mjs";
 
 test("sostituisce l'intero documento CodeMirror anche quando contiene già testo", async () => {
   let content = "contenuto precedente molto lungo";
@@ -52,9 +52,11 @@ test("non riprova e non abbandona una navigazione inattesa durante l'eliminazion
   let clicks = 0;
   let opened = false;
   const frame = {};
+  const deleteAction = { waitFor: async () => {}, click: async () => { clicks += 1; handler(frame); } };
   const activity = {
-    getByRole: () => ({ click: async () => {} }),
-    locator: () => ({ click: async () => { clicks += 1; handler(frame); } }),
+    getByRole: () => ({ count: async () => 1, isVisible: async () => true, click: async () => {} }),
+    locator: () => deleteAction,
+    hover: async () => {},
     count: async () => 1,
   };
   const page = {
@@ -77,11 +79,16 @@ test("non riprova e non abbandona una navigazione inattesa durante l'eliminazion
 test("verifica il testo della conferma prima di eliminare un'attività", async () => {
   let deleted = false;
   let validated = false;
+  const deleteAction = {
+    waitFor: async () => {},
+    click: async () => {},
+  };
   const activity = {
-    getByRole: () => ({ click: async () => {} }),
-    locator: () => ({ click: async () => {} }),
+    getByRole: () => ({ count: async () => 1, isVisible: async () => true, click: async () => {} }),
+    locator: () => deleteAction,
+    hover: async () => {},
     waitFor: async () => assert.equal(deleted, true),
-    count: async () => 0,
+    count: async () => deleted ? 0 : 1,
   };
   const dialog = {
     isVisible: async () => true,
@@ -99,6 +106,11 @@ test("verifica il testo della conferma prima di eliminare un'attività", async (
   };
   await deletePage(page, { id: "1", title: "Test", type: "quiz" });
   assert.equal(deleted, true);
+});
+
+test("salta senza errore un'attività già eliminata dalla sezione", async () => {
+  const page = { locator: () => ({ count: async () => 0 }) };
+  await deletePage(page, { id: "1", title: "Già eliminata", type: "page" });
 });
 
 test("carica titoli e HTML convertiti nell'ordine dei file", async (t) => {
@@ -162,9 +174,11 @@ test("una mappa parziale non può indirizzare una pagina con titolo diverso", ()
 });
 
 test("un giorno completo sostituisce ogni tipo di attività, una selezione parziale solo le pagine selezionate", () => {
+  assert.equal(PUBLISH.resume, false);
   const all = [{ title: "Primo", source: "01_Primo.md" }, { title: "Secondo", source: "02_Secondo.md" }];
   const existing = [
     { title: "Primo", id: "1", type: "page" },
+    { title: "🎯 FOCUS DEL GIORNO", id: "6", type: "page" },
     { title: "Primo", id: "2", type: "quiz" },
     { title: "Consegna", id: "3", type: "assign" },
     { title: "H5P", id: "4", type: "h5pactivity" },
@@ -180,6 +194,81 @@ test("ricava titoli canonici dei giorni e rifiuta titoli mancanti o duplicati", 
   assert.deepEqual([...dayTitles(map, days)], [["00", "Day 0 — Setup"], ["01", "Day 1 — React Fundamentals"]]);
   assert.throws(() => dayTitles(map, [...days, { day: "02" }]), /Titolo mancante/);
   assert.throws(() => dayTitles(`${map}\n## Day 1 — Duplicato`, days), /Titolo duplicato/);
+});
+
+test("associa intestazioni COURSE_MAP alle cartelle Day ed Extra", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "course-modules-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, "Day_00_Setup"));
+  await fs.mkdir(path.join(root, "Extra_JavaScript"));
+  const map = [
+    "## Day 0 — Setup",
+    "- [Lezione](./Day_00_Setup/01_Lezione.md)",
+    "",
+    "## Extra — JavaScript",
+    "- [Lezione](./Extra_JavaScript/01_Lezione.md)",
+  ].join("\n");
+  assert.deepEqual(await discoverModules(root, map), [
+    { folder: "Day_00_Setup", title: "Day 0 — Setup", day: "00" },
+    { folder: "Extra_JavaScript", title: "Extra — JavaScript", day: null },
+  ]);
+  await assert.rejects(discoverModules(root, map.replace("./Extra_JavaScript/", "./Missing_Extra/")), /Cartella del modulo non trovata/);
+});
+
+test("seleziona per eliminazione le sezioni Moodle senza corrispondenza in alcun modulo locale", () => {
+  const modules = [
+    { folder: "Day_00_Setup", title: "Day 0 — Setup", day: "00" },
+    { folder: "Extra_JavaScript", title: "Extra — JavaScript", day: null },
+  ];
+  const existing = [
+    { id: "1070", title: "Titolo Moodle vecchio" },
+    { id: "2200", title: "Extra — JavaScript" },
+    { id: "1071", title: "Competenze da Valorizzare" },
+    { id: "2201", title: "Modulo non presente" },
+  ];
+  assert.deepEqual(sectionsToDelete(existing, modules, { "00": 1070 }), existing.slice(2));
+  assert.throws(() => sectionsToDelete(existing, [
+    ...modules, { folder: "Day_01_React", title: "Day 1 — React", day: "01" },
+  ], { "00": 1070, "01": 1070 }), /duplicato/);
+  assert.throws(() => sectionsToDelete([...existing, { id: "2202", title: "Extra — JavaScript" }], modules, { "00": 1070 }), /duplicato/);
+});
+
+test("usa il titolo canonico come fallback solo se l'ID del modulo Day non esiste", () => {
+  const modules = [{ folder: "Day_00_Setup", title: "Day 0 — Setup", day: "00" }];
+  const actual = [{ id: "1070", title: "Titolo vecchio" }];
+  assert.deepEqual(sectionsToDelete([...actual, { id: "1079", title: "Day 0 — Setup" }], modules, { "00": 1070 }),
+    [{ id: "1079", title: "Day 0 — Setup" }]);
+  assert.deepEqual(sectionsToDelete([{ id: "1079", title: "Day 0 — Setup" }], modules, { "00": 1070 }), []);
+});
+
+test("riconosce una conferma di eliminazione con ampersand HTML-encoded nel titolo", async () => {
+  const section = { id: "1082", title: "🚀 GIORNO 10 — Architettura Impresa, Micro-Frontend &amp; Design System" };
+  let url = "";
+  let deleted = false;
+  const page = {
+    goto: async (target) => { url = target; },
+    url: () => url,
+    waitForLoadState: async () => {},
+    waitForFunction: async () => {},
+    locator: (selector) => {
+      if (selector.startsWith('li[data-for="section"]')) {
+        return {
+          count: async () => deleted ? 0 : 1,
+          locator: () => ({ getAttribute: async () =>
+            `https://dev-academy.liparipeople.com/course/format/update.php?courseid=120&sesskey=test&action=section_delete&id=${section.id}&returnurl=%2Fcourse%2Fview.php%3Fid%3D120` }),
+        };
+      }
+      if (selector === "body") {
+        return { innerText: async () => "Are you sure you want to delete section \"🚀 GIORNO 10 — Architettura Impresa, Micro-Frontend & Design System\"?" };
+      }
+      return {
+        evaluateAll: async () => [{ index: 0, text: "Yes" }],
+        nth: () => ({ click: async () => { deleted = true; } }),
+      };
+    },
+  };
+  await deleteCourseSection(page, section, "https://dev-academy.liparipeople.com/course/view.php?id=120");
+  assert.equal(deleted, true);
 });
 
 test("rinomina la sezione e attende la conferma del titolo salvato", async () => {
@@ -206,7 +295,7 @@ test("rinomina la sezione e attende la conferma del titolo salvato", async () =>
   ]);
 });
 
-test("riprende solo pagine ordinate e associate alla mappa senza cancellare attività sconosciute", () => {
+test("riprende solo pagine ordinate e associate alla mappa e rifiuta attività sconosciute", () => {
   const all = [{ title: "Primo", source: "01_Primo.md" }, { title: "Secondo", source: "02_Secondo.md" }];
   const chapters = { all, selected: all };
   const existing = [{ title: "Primo", id: "1", type: "page" }];
@@ -275,22 +364,28 @@ test("riconosce l'errore del file picker Moodle senza nome accessibile", async (
     /liparibank-day-04\.zip.*No files attached/);
 });
 
-test("invia solo il file effettivamente allegato nel modulo attivo", async (t) => {
+test("invia il file esatto anche se Moodle rimpiazza l'input file dopo la selezione", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "upload-checkpoint-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, "checkpoint.zip");
   await fs.writeFile(file, "zip");
   let clicked = 0;
   let selected = true;
-  let attached = true;
-  const button = { click: () => { clicked += 1; } };
-  const form = { closest: () => ({ querySelector: () => button }) };
-  const element = {
-    isConnected: true,
+  let attached = false;
+  let shouldAttach = true;
+  let setFileCalls = 0;
+  let inputGeneration = 0;
+  const button = { click: () => { clicked += 1; }, getClientRects: () => [1], disabled: false };
+  const input = {
+    getClientRects: () => [1],
     get files() { return attached ? [{ name: "checkpoint.zip", size: 3 }] : []; },
-    closest: (selector) => selector === "form" ? form : {
-      querySelector: () => selected ? { textContent: "Upload a file" } : null,
-    },
+  };
+  const selectedTab = { textContent: "Upload a file" };
+  const pickerElement = {
+    querySelector: (selector) => selector === '[role="tab"][aria-selected="true"]' && selected
+      ? selectedTab
+      : selector.includes(".fp-upload-btn") ? button : null,
+    querySelectorAll: () => [input],
   };
   const picker = {
     getByRole: () => ({
@@ -298,18 +393,28 @@ test("invia solo il file effettivamente allegato nel modulo attivo", async (t) =
       locator: () => ({ waitFor: async () => {} }),
     }),
     locator: () => ({
-      setInputFiles: async (target) => assert.equal(target, file),
-      evaluate: async (fn, value) => fn(element, value),
+      setInputFiles: async (target) => {
+        assert.equal(target, file);
+        setFileCalls += 1;
+        attached = shouldAttach && setFileCalls > 1;
+      },
     }),
+    evaluate: async (fn, value) => {
+      inputGeneration += 1;
+      return fn(pickerElement, value);
+    },
   };
   await uploadCheckpointFile(picker, file);
   assert.equal(clicked, 1);
-  attached = false;
-  await assert.rejects(uploadCheckpointFile(picker, file), /non allegato/);
+  assert.equal(setFileCalls, 2);
+  shouldAttach = false;
+  await assert.rejects(uploadCheckpointFile(picker, file, 5), /non risulta allegato/);
+  shouldAttach = true;
   selected = false;
   attached = true;
-  await assert.rejects(uploadCheckpointFile(picker, file), /non allegato/);
+  await assert.rejects(uploadCheckpointFile(picker, file, 5), /tab Upload a file non è attivo/);
   assert.equal(clicked, 1);
+  assert.ok(inputGeneration > 1);
 });
 
 test("se l'upload non termina segnala il file e non un errore sul dialogo duplicati", async () => {

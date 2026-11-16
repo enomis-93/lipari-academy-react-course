@@ -15,19 +15,23 @@ const ORIGIN = "https://dev-academy.liparipeople.com";
 //   il numero del giorno a due cifre e i numeri dei file: { "00": [1, 6], "02": [3] }.
 //   I giorni non indicati in chapters mantengono tutte le lezioni.
 // - sections associa ogni giorno all'ID della relativa sezione Moodle.
-// - resume: true riprende una pubblicazione interrotta senza eliminare attività;
-//   richiede giorni completi e pagine presenti coerenti con moodle-links.json.
-// Un giorno completo sostituisce tutte le sue attività Moodle; una selezione parziale
-// sostituisce solo le pagine delle lezioni selezionate, previa conferma nel terminale.
+// - resume: true riprende una pubblicazione interrotta mantenendo le pagine già presenti;
+//   richiede giorni completi e pagine coerenti con moodle-links.json.
+// Ogni publish confronta tutte le sezioni Moodle con i moduli della repository e
+// propone di eliminare quelle senza corrispondenza, previa conferma nel terminale.
+// Con resume: false, un giorno completo sostituisce tutte le sue attività Moodle;
+// una selezione parziale sostituisce solo le pagine delle lezioni selezionate.
+// Le eliminazioni richiedono conferma nel terminale.
 export const PUBLISH = {
-  days: [0, 1],
+  days: [0, 1, 2],
   chapters: {},
-  resume: true,
+  resume: false,
   sections: {
     "00": 1070, "01": 1072, "02": 1074, "03": 1075, "04": 1076,
     "05": 1077, "06": 1078, "07": 1079, "08": 1080, "09": 1081,
   },
 };
+const COURSE_URL = `${ORIGIN}/course/view.php?id=120`;
 
 export async function loadChapters(root = ROOT, folder = "Day_00_Setup") {
   const sourceDir = path.join(root, folder);
@@ -238,29 +242,55 @@ export async function attachCheckpoints(page, html) {
   return html.replace(/@@PLUGINFILE@@\/(liparibank-[\w-]+\.zip)/g, (_, name) => urls.get(name));
 }
 
-export async function uploadCheckpointFile(picker, file) {
+export async function uploadCheckpointFile(picker, file, timeout = 10_000) {
   const name = path.basename(file);
   const size = (await fs.stat(file)).size;
   const tab = picker.getByRole("tab", { name: /Upload a file|Carica un file/i });
   await tab.click();
   await tab.locator('xpath=self::*[@aria-selected="true"]').waitFor({ timeout: 30_000 });
-  const input = picker.locator('input[name="repo_upload_file"]:visible');
-  await input.setInputFiles(file);
-  // Verify and submit in one browser task so a picker redraw cannot swap the form between them.
-  await input.evaluate((element, expected) => {
-    const pickerElement = element.closest(".moodle-dialogue.filepicker");
-    const form = element.closest("form");
-    const container = form?.closest(".fp-content-center");
-    const button = container?.querySelector("button.fp-upload-btn");
-    const selected = pickerElement?.querySelector('[role="tab"][aria-selected="true"]');
-    const files = element.files;
-    if (!element.isConnected || !pickerElement || !form || !button ||
-        !selected || !/upload a file|carica un file/i.test(selected.textContent) ||
-        !files || files.length !== 1 || files[0].name !== expected.name || files[0].size !== expected.size) {
-      throw new Error(`File ${expected.name} non allegato al modulo di upload attivo; caricamento annullato.`);
+  const fileInput = picker.locator('input[name="repo_upload_file"]:visible');
+  await fileInput.setInputFiles(file);
+  const deadline = Date.now() + timeout;
+  const maxSelections = 3;
+  let selections = 1;
+  let lastSelection = Date.now();
+  let lastState;
+  while (Date.now() < deadline) {
+    lastState = await picker.evaluate((root, expected) => {
+      const selected = root.querySelector('[role="tab"][aria-selected="true"]');
+      const inputs = [...root.querySelectorAll('input[name="repo_upload_file"]')]
+        .filter((element) => element.getClientRects().length > 0);
+      const input = inputs.find((element) => element.files?.length === 1 &&
+        element.files[0].name === expected.name && element.files[0].size === expected.size);
+      if (!input) {
+        return {
+          selectedTab: selected?.textContent.trim() ?? "(nessuna)",
+          visibleInputs: inputs.length,
+          files: inputs.map((element) => [...(element.files ?? [])].map((item) => item.name)),
+        };
+      }
+      if (!selected || !/upload a file|carica un file/i.test(selected.textContent)) {
+        throw new Error(`Il file ${expected.name} è selezionato ma il tab Upload a file non è attivo.`);
+      }
+      const button = root.querySelector(".fp-content-center button.fp-upload-btn, button.fp-upload-btn");
+      if (!button || button.disabled || button.getClientRects().length === 0) {
+        throw new Error(`Il pulsante Upload this file non è disponibile per ${expected.name}.`);
+      }
+      button.click();
+      return { submitted: true };
+    }, { name, size });
+    if (lastState.submitted) return;
+    if (selections < maxSelections && Date.now() - lastSelection >= 300) {
+      await fileInput.setInputFiles(file);
+      selections += 1;
+      lastSelection = Date.now();
     }
-    button.click();
-  }, { name, size });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(
+    `File ${name} non risulta allegato al modulo di upload attivo; caricamento non inviato. ` +
+    `Selezioni tentate: ${selections}. Stato del file picker: ${JSON.stringify(lastState)}.`,
+  );
 }
 
 async function checkpointDraftLinks(editor, name) {
@@ -388,6 +418,99 @@ export function dayTitles(courseMap, days) {
   return titles;
 }
 
+export async function discoverModules(root, courseMap) {
+  const folders = (await fs.readdir(root, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory() && /^(Day_\d{2}_.+|Extra_.+)$/i.test(entry.name))
+    .map((entry) => entry.name);
+  const modules = [];
+  const headingPattern = /^## ((?:Day \d+|Extra) — .+)$/gm;
+  for (const heading of courseMap.matchAll(headingPattern)) {
+    const end = courseMap.indexOf("\n## ", heading.index + heading[0].length);
+    const sectionText = courseMap.slice(heading.index, end < 0 ? undefined : end);
+    const folder = sectionText.match(/\]\(\.\/([^/]+)\/[^)]*\.md\)/)?.[1];
+    if (!folder || !folders.includes(folder)) {
+      throw new Error(`Cartella del modulo non trovata per "${heading[1]}" in COURSE_MAP.md.`);
+    }
+    const day = folder.match(/^Day_(\d{2})_/i)?.[1] ?? null;
+    if (day && Number(heading[1].match(/^Day (\d+)/)?.[1]) !== Number(day)) {
+      throw new Error(`Titolo del modulo non coerente con la cartella ${folder}.`);
+    }
+    modules.push({ folder, title: heading[1].trim(), day });
+  }
+  if (!modules.length || new Set(modules.map((module) => module.folder)).size !== modules.length ||
+      new Set(modules.map((module) => module.title.normalize("NFC"))).size !== modules.length ||
+      folders.some((folder) => !modules.some((module) => module.folder === folder))) {
+    throw new Error("I moduli in COURSE_MAP.md non corrispondono alle cartelle Day/Extra della repository.");
+  }
+  return modules;
+}
+
+export function sectionsToDelete(existing, modules, sectionIds) {
+  const knownIds = new Set();
+  for (const module of modules.filter((item) => item.day)) {
+    const id = sectionIds[module.day];
+    if (!Number.isInteger(id) || id <= 0 || knownIds.has(String(id))) {
+      throw new Error(`ID sezione Moodle mancante, non valido o duplicato per Day ${module.day}.`);
+    }
+    knownIds.add(String(id));
+  }
+  const keepById = new Set(existing.filter((section) => knownIds.has(String(section.id))).map((section) => String(section.id)));
+  const remaining = existing.filter((section) => !keepById.has(String(section.id)));
+  for (const module of modules) {
+    if (module.day && existing.some((section) => String(section.id) === String(sectionIds[module.day]))) continue;
+    const matches = remaining.filter((section) => section.title.normalize("NFC") === module.title.normalize("NFC"));
+    if (matches.length > 1) {
+      throw new Error(`Più sezioni Moodle corrispondono al modulo "${module.title}"; risolvi il duplicato prima della sincronizzazione.`);
+    }
+    if (matches.length === 1) keepById.add(String(matches[0].id));
+  }
+  return existing.filter((section) => !keepById.has(String(section.id)));
+}
+
+function normalizeMoodleText(value) {
+  const entities = {
+    amp: "&",
+    apos: "'",
+    gt: ">",
+    lt: "<",
+    quot: "\"",
+  };
+  let text = value.normalize("NFC");
+  for (let pass = 0; pass < 3; pass += 1) {
+    const decoded = text.replace(/&(#x[\da-f]+|#\d+|amp|apos|gt|lt|quot);/gi, (entity, code) => {
+      if (code[0] === "#") {
+        const numeric = code[1].toLowerCase() === "x"
+          ? Number.parseInt(code.slice(2), 16)
+          : Number.parseInt(code.slice(1), 10);
+        return Number.isInteger(numeric) && numeric >= 0 && numeric <= 0x10ffff
+          ? String.fromCodePoint(numeric)
+          : entity;
+      }
+      return entities[code.toLowerCase()] ?? entity;
+    });
+    if (decoded === text) break;
+    text = decoded;
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+async function sectionIndex(page) {
+  const sections = await page.locator('li[data-for="section"]').evaluateAll((elements) =>
+    elements.map((element) => ({
+      id: element.getAttribute("data-id"),
+      title: element.getAttribute("data-sectionname")?.trim() ||
+        element.querySelector('[data-inplaceeditable][data-itemtype="sectionnamenl"]')?.getAttribute("data-value")?.trim() ||
+        `Section ${Number(element.getAttribute("data-number")) + 1}`,
+      deletable: Boolean(element.querySelector('a[data-action="deleteSection"]')),
+    })),
+  );
+  if (sections.some((section) => !section.id || !section.title) ||
+      new Set(sections.map((section) => section.id)).size !== sections.length) {
+    throw new Error("Impossibile identificare univocamente tutte le sezioni Moodle del corso.");
+  }
+  return sections;
+}
+
 export async function renameSection(page, title) {
   const editor = page.locator('[data-inplaceeditable][data-itemtype="sectionnamenl"]');
   if (await editor.count() !== 1) throw new Error("Editor del titolo della sezione non identificabile.");
@@ -424,15 +547,30 @@ async function editPage(page, id) {
 
 export async function deletePage(page, item, sectionUrl) {
   const activity = page.locator(`#module-${item.id}`);
+  if (await activity.count() === 0) {
+    console.log(`Attività già assente, salto eliminazione: ${item.type} ${item.title} (ID ${item.id})`);
+    return;
+  }
+  const editButton = activity.getByRole("button", { name: /^(Edit|Modifica)$/i });
+  const deleteAction = activity.locator('a[data-action="cmDelete"]');
+  if (await editButton.count()) {
+    if (!(await editButton.isVisible())) {
+      await activity.hover();
+      await editButton.waitFor({ state: "visible", timeout: 10_000 });
+    }
+    await editButton.click({ timeout: 10_000 });
+  } else {
+    await activity.hover();
+  }
+  await deleteAction.waitFor({ state: "visible", timeout: 10_000 });
   let navigated = false;
   const onNavigation = (frame) => {
     if (frame === page.mainFrame()) navigated = true;
   };
   page.on("framenavigated", onNavigation);
   try {
-    await activity.getByRole("button", { name: /^(Edit|Modifica)$/i }).click();
     const dialog = page.getByRole("dialog", { name: /Delete activity|Eliminare l'attività/i }).filter({ visible: true });
-    await activity.locator('a[data-action="cmDelete"]').click({ noWaitAfter: true });
+    await deleteAction.click({ noWaitAfter: true });
     const deadline = Date.now() + 30_000;
     while (!navigated && !(await dialog.isVisible()) && Date.now() < deadline) {
       await page.waitForTimeout(200);
@@ -459,13 +597,71 @@ export async function deletePage(page, item, sectionUrl) {
   }
 }
 
-async function confirmReplacement(days) {
-  console.log("\nAttività Moodle da eliminare prima di creare le nuove lezioni:");
+export async function deleteCourseSection(page, section, courseUrl = COURSE_URL) {
+  await page.goto(courseUrl, { waitUntil: "load" });
+  const sectionElement = page.locator(`li[data-for="section"][data-id="${section.id}"]`);
+  if (await sectionElement.count() !== 1) {
+    throw new Error(`La sezione "${section.title}" (ID ${section.id}) non è più presente o non è univoca.`);
+  }
+  const href = await sectionElement.locator('a[data-action="deleteSection"]').getAttribute("href");
+  if (!href) throw new Error(`Azione di eliminazione non disponibile per la sezione "${section.title}".`);
+  const actionUrl = new URL(href, courseUrl);
+  if (actionUrl.origin !== ORIGIN || actionUrl.pathname !== "/course/format/update.php" ||
+      actionUrl.searchParams.get("action") !== "section_delete" ||
+      actionUrl.searchParams.get("id") !== String(section.id) ||
+      actionUrl.searchParams.get("courseid") !== new URL(courseUrl).searchParams.get("id")) {
+    throw new Error(`URL di eliminazione Moodle inatteso per la sezione "${section.title}".`);
+  }
+  await page.goto(actionUrl.href, { waitUntil: "domcontentloaded" });
+  await page.waitForLoadState("load");
+  if (new URL(page.url()).pathname === "/course/view.php") {
+    const remaining = await page.locator(`li[data-for="section"][data-id="${section.id}"]`).count();
+    if (remaining === 0) {
+      console.log(`Eliminata sezione Moodle: ${section.title} (ID ${section.id})`);
+      return;
+    }
+  } else {
+    const body = await page.locator("body").innerText();
+    const confirmsTarget = normalizeMoodleText(body).includes(normalizeMoodleText(section.title)) &&
+      /delete|delet|elimin|rimuov/i.test(body) &&
+      /section|sezione/i.test(body);
+    if (!confirmsTarget) {
+      throw new Error(`Moodle non ha mostrato una conferma riconoscibile per la sezione "${section.title}" (ID ${section.id}); nessun altro pulsante è stato premuto.`);
+    }
+    const buttons = await page.locator('form button[type="submit"], form input[type="submit"]').evaluateAll((elements) =>
+      elements.map((element, index) => ({
+        index,
+        text: (element.innerText || element.value || "").trim(),
+      })),
+    );
+    const confirmLabels = buttons.filter((button) => /^(yes|delete|elimina|sì|si)$/i.test(button.text));
+    if (confirmLabels.length !== 1) {
+      throw new Error(`Pulsante di conferma non univoco nella schermata di eliminazione di "${section.title}".`);
+    }
+    await page.locator('form button[type="submit"], form input[type="submit"]')
+      .nth(confirmLabels[0].index).click();
+    await page.waitForLoadState("load");
+  }
+  await page.goto(courseUrl, { waitUntil: "load" });
+  await page.waitForFunction(() =>
+    Array.isArray(window.M?.util?.pending_js) && window.M.util.pending_js.length === 0,
+  null, { timeout: 60_000, polling: 200 });
+  if (await page.locator(`li[data-for="section"][data-id="${section.id}"]`).count() !== 0) {
+    throw new Error(`La sezione "${section.title}" (ID ${section.id}) risulta ancora presente dopo l'eliminazione.`);
+  }
+  console.log(`Eliminata sezione Moodle: ${section.title} (ID ${section.id})`);
+}
+
+async function confirmReplacement(days, sections) {
+  console.log("\nContenuti Moodle da eliminare prima della pubblicazione:");
   console.log("ATTENZIONE: verranno eliminati anche eventuali dati degli studenti e allegati.");
   for (const day of days) {
     console.log(`Day ${day.day}: ${day.replaced.length ? day.replaced.map((item) => `[${item.type}] ${item.title} (ID ${item.id})`).join(", ") : "(nessuna)"}`);
   }
-  if (!days.some((day) => day.replaced.length)) return;
+  console.log(`Sezioni senza corrispondenza nella repository: ${sections.length
+    ? sections.map((section) => `${section.title} (ID ${section.id})`).join(", ")
+    : "(nessuna)"}`);
+  if (!days.some((day) => day.replaced.length) && !sections.length) return;
   if (!process.stdin.isTTY) throw new Error("Serve un terminale interattivo per confermare l'eliminazione.");
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -482,7 +678,9 @@ async function main() {
     throw new Error("Esegui npm run publish in un terminale interattivo di VS Code per completare l'accesso e confermare la sostituzione.");
   }
   const days = await selectDays(ROOT, PUBLISH);
-  const titles = dayTitles(await fs.readFile(path.join(ROOT, "COURSE_MAP.md"), "utf8"), days);
+  const courseMap = await fs.readFile(path.join(ROOT, "COURSE_MAP.md"), "utf8");
+  const modules = await discoverModules(ROOT, courseMap);
+  const titles = dayTitles(courseMap, days);
   for (const day of days) day.title = titles.get(day.day);
   for (const day of days) await convertCourse({ root: ROOT, source: day.folder });
   for (const day of days) day.chapters = await loadDay(day);
@@ -530,10 +728,18 @@ async function main() {
       const retained = day.existing.filter((item) => item.type === "page" && !day.replaced.includes(item));
       checkChapterOrder(retained, day.chapters.all);
     }
+    await page.goto(COURSE_URL, { waitUntil: "load" });
+    const sectionsToRemove = sectionsToDelete(await sectionIndex(page), modules, PUBLISH.sections);
+    if (sectionsToRemove.some((section) => !section.deletable)) {
+      throw new Error("Alcune sezioni senza corrispondenza non sono eliminabili con questo account.");
+    }
     if (PUBLISH.resume) {
-      console.log("Ripresa: le pagine già pubblicate e presenti nella mappa saranno mantenute; nessuna attività sarà eliminata.");
-    } else {
-      await confirmReplacement(days);
+      console.log("Ripresa: le pagine già pubblicate nei moduli locali saranno mantenute; verranno eliminate solo le sezioni estranee esplicitamente confermate.");
+    }
+    await confirmReplacement(days, sectionsToRemove);
+
+    for (const section of sectionsToRemove) {
+      await deleteCourseSection(page, section, COURSE_URL);
     }
 
     for (const day of days) {
