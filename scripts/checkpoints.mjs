@@ -46,7 +46,6 @@ function projectFiles(directory, relative = "") {
 /** Crea un archivio per checkpoint in `root/checkpoints-zip` e restituisce i percorsi creati. */
 export function zipCheckpoints({ root }) {
   const output = path.join(root, OUTPUT_FOLDER);
-  fs.rmSync(output, { recursive: true, force: true });
   fs.mkdirSync(output, { recursive: true });
 
   return listCheckpoints(root).map((checkpoint) => {

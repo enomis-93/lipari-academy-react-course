@@ -47,3 +47,9 @@ test("un link senza corrispondenza non restituisce mai un indirizzo", () => {
 test("un'ancora interna alla pagina non è un link da collegare", () => {
   assert.deepEqual(createLinkResolver({})("#sezione", "Day_01/01_a.md"), { kind: "anchor" });
 });
+
+test("un checkpoint locale usa il riferimento file gestito da Moodle", () => {
+  assert.deepEqual(createLinkResolver({})("../checkpoints-zip/liparibank-day-00.zip", "Day_00_Setup/06_Test.md"), {
+    kind: "mapped", url: "@@PLUGINFILE@@/liparibank-day-00.zip",
+  });
+});

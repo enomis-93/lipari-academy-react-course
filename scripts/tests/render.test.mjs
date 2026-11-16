@@ -94,6 +94,14 @@ test("la sezione Next diventa un pannello scuro", () => {
   assert.ok(html.indexOf(`<div style="${theme.next}">`) < html.indexOf("Prossimo capitolo"));
 });
 
+test("i link Next di tutti i capitoli usano il colore chiaro e sottolineato", () => {
+  const resolveLink = () => ({ kind: "mapped", url: "https://example.test/next" });
+  const { html } = render("### ➡️ Next\n\n[Prossimo capitolo](./02.md).\n", { resolveLink });
+  assert.ok(html.includes(`href="https://example.test/next" style="${theme.nextLink}"`));
+  assert.match(theme.nextLink, /color:#dbeafe/);
+  assert.match(theme.nextLink, /text-decoration:underline/);
+});
+
 test("la checklist finisce in un riquadro senza puntini", () => {
   const { html } = render("## ✅ Checklist\n\n- ☐ Ho capito.\n- ☐ Ho provato.\n");
   assert.ok(html.includes(`<div style="${theme.checklistBox}">`));

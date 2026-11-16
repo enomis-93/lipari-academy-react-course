@@ -37,21 +37,21 @@ Alla fine del capitolo sarai in grado di:
 ### Che cos'è un checkpoint
 Un **checkpoint** è il progetto LipariBank completo e funzionante **alla fine di un Day**. Contiene esattamente ciò che si ottiene seguendo i capitoli di quel giorno, comprese le soluzioni di riferimento degli esercizi.
 
-Ogni checkpoint è un archivio `.zip` allegato alla sezione del giorno sulla piattaforma del corso:
+Ogni checkpoint è un archivio `.zip` scaricabile direttamente da questa tabella:
 
 | Archivio | Stato del progetto |
 |---|---|
-| `liparibank-day-00.zip` | Progetto Vite ridotto alla pagina minima |
-| `liparibank-day-01.zip` | Prima dashboard statica |
-| `liparibank-day-02.zip` | Componenti riutilizzabili per conti e movimenti |
-| `liparibank-day-03.zip` | Interazioni: selezione del conto, filtri, preferiti |
-| `liparibank-day-04.zip` | Form del bonifico simulato con validazione |
-| `liparibank-day-05.zip` | Movimenti caricati in modo asincrono |
-| `liparibank-day-06.zip` | Applicazione a più pagine con React Router |
-| `liparibank-day-07.zip` | Stato condiviso con Context e Redux Toolkit |
-| `liparibank-day-08.zip` | Custom hooks, service layer e struttura finale |
-| `liparibank-day-09.zip` | Soluzione completa del progetto finale |
-| `liparibank-extra-legacy.zip` | Laboratorio del modulo extra React Legacy (progetto di fine Day 6 con la cartella `src/legacy/`) |
+| [liparibank-day-00.zip](../checkpoints-zip/liparibank-day-00.zip) | Progetto Vite ridotto alla pagina minima |
+| [liparibank-day-01.zip](../checkpoints-zip/liparibank-day-01.zip) | Prima dashboard statica |
+| [liparibank-day-02.zip](../checkpoints-zip/liparibank-day-02.zip) | Componenti riutilizzabili per conti e movimenti |
+| [liparibank-day-03.zip](../checkpoints-zip/liparibank-day-03.zip) | Interazioni: selezione del conto, filtri, preferiti |
+| [liparibank-day-04.zip](../checkpoints-zip/liparibank-day-04.zip) | Form del bonifico simulato con validazione |
+| [liparibank-day-05.zip](../checkpoints-zip/liparibank-day-05.zip) | Movimenti caricati in modo asincrono |
+| [liparibank-day-06.zip](../checkpoints-zip/liparibank-day-06.zip) | Applicazione a più pagine con React Router |
+| [liparibank-day-07.zip](../checkpoints-zip/liparibank-day-07.zip) | Stato condiviso con Context e Redux Toolkit |
+| [liparibank-day-08.zip](../checkpoints-zip/liparibank-day-08.zip) | Custom hooks, service layer e struttura finale |
+| [liparibank-day-09.zip](../checkpoints-zip/liparibank-day-09.zip) | Soluzione completa del progetto finale |
+| [liparibank-extra-legacy.zip](../checkpoints-zip/liparibank-extra-legacy.zip) | Laboratorio del modulo extra React Legacy (progetto di fine Day 6 con la cartella `src/legacy/`) |
 
 L'archivio non contiene `node_modules/`: le dipendenze si installano con `npm install`, come in qualunque progetto scaricato.
 
@@ -74,7 +74,7 @@ Prima di aver provato l'esercizio. Il checkpoint mostra *una* soluzione corretta
 Proviamo con il checkpoint del Day 0, che corrisponde al progetto che hai appena creato.
 
 ### 1. Scaricare ed estrarre
-Scarica `liparibank-day-00.zip` dalla sezione Day 0 della piattaforma. Poi estrailo in una cartella `checkpoint` dentro `corso-react/`.
+Scarica [liparibank-day-00.zip](../checkpoints-zip/liparibank-day-00.zip) dalla tabella qui sopra. Poi estrailo in una cartella `checkpoint` dentro `corso-react/`.
 
 In PowerShell (Windows), se l'archivio è nella cartella Download:
 

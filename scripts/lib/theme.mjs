@@ -68,7 +68,7 @@ export const theme = {
   next: "background:#172554; border-radius:8px; padding:18px 20px; margin-top:28px;",
   nextTitle: "margin:0 0 6px; color:#bfdbfe; font-size:17px; line-height:1.4;",
   nextParagraph: "margin:0; color:#e2e8f0;",
-  nextLink: "color:#93c5fd; font-weight:600;",
+  nextLink: "color:#dbeafe; font-weight:600; text-decoration:underline;",
   nextUnlinked: "color:#bfdbfe;",
   nextInlineCode: `padding:2px 5px; background:#1e3a8a; border-radius:4px; color:#e0f2fe; font-family:${mono}; font-size:0.92em;`,
 };

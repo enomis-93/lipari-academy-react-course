@@ -21,6 +21,9 @@ export function createLinkResolver(linkMap) {
     const target = normalizeKey(path.posix.normalize(path.posix.join(sourceDirectory, withoutAnchor)));
 
     const url = map.get(target);
+    if (!url && /^checkpoints-zip\/liparibank-[\w-]+\.zip$/.test(target)) {
+      return { kind: "mapped", url: `@@PLUGINFILE@@/${path.posix.basename(target)}` };
+    }
     return url ? { kind: "mapped", url } : { kind: "unmapped", target };
   };
 }

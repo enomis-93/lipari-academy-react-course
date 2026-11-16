@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "convert": "node scripts/convert-to-tinymce.mjs",
+    "publish": "node scripts/publish-course.mjs",
     "check": "node scripts/check-course.mjs",
     "checkpoints:verify": "node scripts/checkpoints.mjs verify",
     "checkpoints:zip": "node scripts/checkpoints.mjs zip",
@@ -12,6 +13,7 @@
   "devDependencies": {
     "adm-zip": "^0.6.1",
     "markdown-it": "^14.1.0",
+    "playwright": "^1.65.0",
     "shiki": "^4.6.0"
   }
 }
