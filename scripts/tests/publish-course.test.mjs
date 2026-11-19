@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { activitiesToReplace, checkChapterOrder, dayTitles, deleteCourseSection, deletePage, discoverModules, loadChapters, openSection, pagesToReplace, pagesToResume, PUBLISH, renameSection, sectionsToDelete, selectDays, setSourceCode, uploadCheckpointFile, waitForCheckpointUpload } from "../publish-course.mjs";
+import { activitiesToReplace, checkChapterOrder, createExtraSection, dayTitles, deleteCourseSection, deletePage, discoverModules, loadChapters, openSection, pagesToReplace, pagesToResume, PUBLISH, renameSection, resolveExtraSections, savedChapter, sectionsToDelete, selectDays, selectExtras, setSourceCode, uploadCheckpointFile, verifyChapter, waitForCheckpointUpload } from "../publish-course.mjs";
 
 test("sostituisce l'intero documento CodeMirror anche quando contiene già testo", async () => {
   let content = "contenuto precedente molto lungo";
@@ -152,8 +152,143 @@ test("seleziona tutti i giorni o solo quelli configurati e valida gli ID", async
   assert.deepEqual((await selectDays(root, config)).map((item) => item.day), ["00", "01"]);
   config.days = [1];
   assert.deepEqual((await selectDays(root, config)).map((item) => item.day), ["01"]);
+  config.days = false;
+  assert.deepEqual(await selectDays(root, config), []);
+  config.days = [1];
   config.sections["01"] = null;
   await assert.rejects(selectDays(root, config), /ID sezione/);
+});
+
+test("seleziona gli Extra e risolve soltanto sezioni Moodle univoche e non occupate", () => {
+  const modules = [
+    { folder: "Extra_JavaScript", title: "Extra — JavaScript", day: null },
+    { folder: "Extra_React", title: "Extra — React", day: null },
+    { folder: "Day_00_Setup", title: "Day 0 — Setup", day: "00" },
+  ];
+  const extras = selectExtras(modules, { extras: ["Extra_React", "Extra_JavaScript"] });
+  const sections = [{ id: "200", title: "Extra — JavaScript" }, { id: "201", title: "Extra — React" }];
+  resolveExtraSections(extras, sections, [1070]);
+  assert.match(extras[0].sectionUrl, /id=201$/);
+  assert.match(extras[1].sectionUrl, /id=200$/);
+  assert.deepEqual(resolveExtraSections(extras, sections.slice(0, 1), []), [extras[0]]);
+  assert.equal(extras[0].sectionUrl, undefined);
+  assert.throws(() => resolveExtraSections(extras, [...sections, sections[0]], []), /duplicata/);
+  assert.throws(() => resolveExtraSections(extras, sections, [201]), /altro modulo/);
+  assert.throws(() => selectExtras(modules, { extras: ["Extra_React", "Extra_React"] }), /duplicata/);
+  assert.throws(() => selectExtras(modules, { extras: ["Day_00_Setup"] }), /non trovato/);
+});
+
+function extraCreationPage({ initial = [], createCount = 1, renameFails = false } = {}) {
+  const sections = initial.map((section) => ({ ...section }));
+  let url;
+  let name;
+  let clicks = 0;
+  const editing = { isVisible: async () => true, isChecked: async () => true };
+  const editor = {
+    count: async () => 1,
+    getAttribute: async () => sections.find((section) => section.id === "300").title,
+    locator: (selector) => selector === 'a[data-inplaceeditablelink]'
+      ? { click: async () => {} }
+      : { fill: async (value) => { name = value; }, press: async () => {
+        if (renameFails) throw new Error("salvataggio rifiutato");
+        sections.find((section) => section.id === "300").title = name;
+      } },
+  };
+  const add = {
+    count: async () => 1,
+    isVisible: async () => true,
+    click: async () => {
+      clicks += 1;
+      for (let i = 0; i < createCount; i += 1) sections.push({ id: String(300 + i), title: `Section ${i + 1}` });
+    },
+  };
+  const page = {
+    goto: async (target) => { url = target; },
+    locator: (selector) => {
+      if (selector === 'input[name="setmode"]') return editing;
+      if (selector === 'li[data-for="section"]') return { evaluateAll: async () => sections.map((section) => ({ ...section })) };
+      if (selector === '#course-addsection [data-action="addSection"]') return add;
+      if (selector === '[data-inplaceeditable][data-itemtype="sectionnamenl"]') return editor;
+      throw new Error(`Selettore inatteso: ${selector}`);
+    },
+    waitForFunction: async (_fn, arg) => {
+      if (Array.isArray(arg) && createCount === 0) throw new Error("timeout");
+      if (typeof arg === "string") assert.equal(name, arg);
+    },
+  };
+  return { page, sections, get clicks() { return clicks; }, get url() { return url; } };
+}
+
+test("crea e verifica una sezione Extra mancante, poi la riconosce in una nuova esecuzione", async () => {
+  const fixture = extraCreationPage({ initial: [{ id: "100", title: "Day 0" }] });
+  const extra = { folder: "Extra_JS", title: "Extra — JavaScript", day: null };
+  await createExtraSection(fixture.page, extra, [100]);
+  assert.equal(extra.sectionUrl, "https://dev-academy.liparipeople.com/course/section.php?id=300");
+  assert.equal(fixture.clicks, 1);
+  assert.deepEqual(resolveExtraSections([extra], fixture.sections, [100]), []);
+  await assert.rejects(createExtraSection(fixture.page, extra, [100]), /comparsa dopo il controllo/);
+  assert.equal(fixture.clicks, 1);
+});
+
+test("non ripete la creazione se Moodle non conferma o non identifica una sola sezione", async () => {
+  const extra = { title: "Extra — JavaScript" };
+  const timedOut = extraCreationPage({ createCount: 0 });
+  await assert.rejects(createExtraSection(timedOut.page, extra, []), /non ha confermato.*controlla il corso/i);
+  assert.equal(timedOut.clicks, 1);
+  const multiple = extraCreationPage({ createCount: 2 });
+  await assert.rejects(createExtraSection(multiple.page, extra, []), /identificare univocamente/);
+  assert.equal(multiple.clicks, 1);
+  const rename = extraCreationPage({ renameFails: true });
+  await assert.rejects(createExtraSection(rename.page, extra, []), /ID 300.*salvataggio rifiutato/);
+  assert.equal(rename.clicks, 1);
+});
+
+test("la verifica segnala esattamente differenze di contenuto, pulsanti e script", async () => {
+  const result = {
+    sourceHeadings: ["Titolo"], savedHeadings: ["Titolo"],
+    sourceCode: ["const value = 1;"], savedCode: ["const value = 2;"],
+    sourceButtons: 1, savedButtons: 0, scriptPresent: false,
+  };
+  const page = { evaluate: async () => result };
+  await assert.rejects(verifyChapter(page, { title: "Lezione", html: "" }),
+    /blocchi di codice: attesi 1, trovati 1, prima differenza #1.*pulsanti Copy.*script Copy assente/);
+  result.savedCode = result.sourceCode;
+  result.savedButtons = 1;
+  result.scriptPresent = true;
+  await verifyChapter(page, { title: "Lezione", html: "" });
+  result.savedHeadings = [];
+  await assert.rejects(verifyChapter(page, { title: "Lezione", html: "" }), /titoli: attesi 1, trovati 0/);
+});
+
+test("la diagnostica mostra il punto effettivo della differenza anche oltre il prefisso", async () => {
+  const prefix = "A".repeat(200);
+  const result = {
+    sourceHeadings: [], savedHeadings: [],
+    sourceCode: [`${prefix} atteso finale`], savedCode: [`${prefix} salvato finale`],
+    sourceButtons: 0, savedButtons: 0, scriptPresent: true,
+  };
+  await assert.rejects(verifyChapter({ evaluate: async () => result }, { title: "Test", html: "" }),
+    (error) => /posizione 202/.test(error.message) && error.message.includes("atteso finale") && error.message.includes("salvato finale"));
+});
+
+test("la verifica di una pagina salvata usa HTML locale e mappa senza modificare i file", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "verify-saved-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, "Day_08_Test"));
+  await fs.mkdir(path.join(root, "tinymce-html", "Day_08_Test"), { recursive: true });
+  await fs.writeFile(path.join(root, "Day_08_Test", "03_Test.md"), "> **Argomento:** Test\n");
+  await fs.writeFile(path.join(root, "tinymce-html", "Day_08_Test", "03_Test.html"), "<h1>Test</h1>");
+  const modules = [{ folder: "Day_08_Test", day: "08" }];
+  const map = { "Day_08_Test/03_Test.md": "https://dev-academy.liparipeople.com/mod/page/view.php?id=42" };
+  const chapter = await savedChapter(root, "Day_08_Test\\03_Test.md", map, modules);
+  assert.equal(chapter.title, "Test");
+  assert.equal(chapter.html, "<h1>Test</h1>");
+  assert.equal(new URL(chapter.url).searchParams.get("id"), "42");
+  await assert.rejects(savedChapter(root, "..\\03_Test.md", map, modules), /file Markdown/);
+  await assert.rejects(savedChapter(root, "Day_08_Test\\03_Test.md", {}, modules), /Nessun URL/);
+  await assert.rejects(savedChapter(root, "Day_08_Test\\03_Test.md", {
+    "Day_08_Test/03_Test.md": "https://example.com/mod/page/view.php?id=42",
+  }, modules), /Indirizzo Moodle non valido/);
 });
 
 test("sostituzione completa elimina tutte le pagine e selezione parziale solo quelle scelte", () => {

@@ -11,7 +11,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { copyScript } from "./lib/copy-script.mjs";
-import { createHighlighter } from "./lib/highlight.mjs";
+import { createHighlighter, escapeHtml } from "./lib/highlight.mjs";
 import { createLinkResolver } from "./lib/links.mjs";
 import { renderChapter } from "./lib/render.mjs";
 
@@ -115,12 +115,14 @@ function buildReport(converted) {
  * Converte il corso (o la sola `source`) che si trova in `root`.
  * Restituisce l'elenco dei capitoli convertiti con i relativi avvisi.
  */
-export async function convertCourse({ root, source } = {}) {
+export async function convertCourse({ root, source, highlightCode = true } = {}) {
   const courseRoot = path.resolve(root);
   const files = await selectSources(courseRoot, source);
   if (files.length === 0) throw new Error("Nessun file Markdown da convertire.");
 
-  const highlight = await createHighlighter();
+  const highlight = highlightCode
+    ? await createHighlighter()
+    : (code) => `<span class="nolink">${escapeHtml(code)}</span>`;
   const resolveLink = createLinkResolver(await readLinkMap(courseRoot));
   const outputRoot = path.join(courseRoot, OUTPUT_FOLDER);
   const converted = [];

@@ -11,9 +11,12 @@ const ORIGIN = "https://dev-academy.liparipeople.com";
 
 // Configurazione della pubblicazione:
 // - days: [] seleziona tutti i giorni; per esempio [0, 2] seleziona solo Day 0 e Day 2.
+//   Usa false per non selezionare alcun giorno.
+// - extras: cartelle Extra da pubblicare; [] non seleziona alcun Extra.
+//   Le sezioni Extra mancanti vengono create con il titolo di COURSE_MAP.md.
 // - chapters: {} seleziona tutte le lezioni dei giorni scelti. Per limitarle, usa
 //   il numero del giorno a due cifre e i numeri dei file: { "00": [1, 6], "02": [3] }.
-//   I giorni non indicati in chapters mantengono tutte le lezioni.
+//   Per gli Extra usa il nome della cartella. I moduli non indicati mantengono tutte le lezioni.
 // - sections associa ogni giorno all'ID della relativa sezione Moodle.
 // - resume: true riprende una pubblicazione interrotta mantenendo le pagine già presenti;
 //   richiede giorni completi e pagine coerenti con moodle-links.json.
@@ -23,7 +26,8 @@ const ORIGIN = "https://dev-academy.liparipeople.com";
 // una selezione parziale sostituisce solo le pagine delle lezioni selezionate.
 // Le eliminazioni richiedono conferma nel terminale.
 export const PUBLISH = {
-  days: [0, 1, 2],
+  days: [8, 9],
+  extras: ["Extra_JavaScript_Essentials", "Extra_Legacy_React"],
   chapters: {},
   resume: false,
   sections: {
@@ -177,7 +181,7 @@ export async function createPage(page, beforeId) {
   await page.locator("#id_name").waitFor();
 }
 
-async function verifyChapter(page, chapter) {
+export async function verifyChapter(page, chapter) {
   const result = await page.evaluate((html) => {
     const source = new DOMParser().parseFromString(html, "text/html");
     const content = [...document.querySelectorAll(".no-overflow")]
@@ -197,10 +201,32 @@ async function verifyChapter(page, chapter) {
         .some((script) => script.textContent.includes("navigator.clipboard")),
     };
   }, chapter.html);
-  if (JSON.stringify(result.sourceHeadings) !== JSON.stringify(result.savedHeadings) ||
-      JSON.stringify(result.sourceCode) !== JSON.stringify(result.savedCode) ||
-      result.sourceButtons !== result.savedButtons || !result.scriptPresent) {
-    throw new Error(`Verifica del contenuto salvato non riuscita per "${chapter.title}": controlla la sanitizzazione Moodle.`);
+  const differences = [];
+  for (const [label, expected, actual] of [
+    ["titoli", result.sourceHeadings, result.savedHeadings],
+    ["blocchi di codice", result.sourceCode, result.savedCode],
+  ]) {
+    if (JSON.stringify(expected) !== JSON.stringify(actual)) {
+      const index = Array.from({ length: Math.max(expected.length, actual.length) }, (_, i) => i)
+        .find((i) => expected[i] !== actual[i]);
+      const source = expected[index];
+      const saved = actual[index];
+      let offset = 0;
+      if (source !== undefined && saved !== undefined) {
+        while (offset < source.length && offset < saved.length && source[offset] === saved[offset]) offset += 1;
+      }
+      const start = Math.max(0, offset - 60);
+      const snippet = (text) => text === undefined ? "<assente>" : text.slice(start, offset + 80);
+      differences.push(`${label}: attesi ${expected.length}, trovati ${actual.length}, prima differenza #${index + 1} ` +
+        `(posizione ${offset + 1}; atteso ${JSON.stringify(snippet(source))}, salvato ${JSON.stringify(snippet(saved))})`);
+    }
+  }
+  if (result.sourceButtons !== result.savedButtons) {
+    differences.push(`pulsanti Copy: attesi ${result.sourceButtons}, trovati ${result.savedButtons}`);
+  }
+  if (!result.scriptPresent) differences.push("script Copy assente");
+  if (differences.length) {
+    throw new Error(`Verifica del contenuto salvato non riuscita per "${chapter.title}": ${differences.join("; ")}. Controlla la sanitizzazione Moodle.`);
   }
   const files = [...new Set([...chapter.html.matchAll(/@@PLUGINFILE@@\/(liparibank-[\w-]+\.zip)/g)]
     .map((match) => match[1]))];
@@ -354,7 +380,7 @@ export async function setSourceCode(dialog, html) {
   }, html);
 }
 
-async function publishChapter(page, chapter) {
+async function publishChapter(page, chapter, onSaved) {
   await page.locator("#id_name").fill(chapter.title);
   const html = await attachCheckpoints(page, chapter.html);
   await page.locator("#fitem_id_page").getByRole("menuitem", { name: /^(Tools|Strumenti)$/i }).click();
@@ -364,26 +390,30 @@ async function publishChapter(page, chapter) {
   await dialog.getByRole("button", { name: /^(Save|Salva)$/i }).click();
   await page.locator("#id_submitbutton").click();
   await page.waitForURL(/\/mod\/page\/view\.php/);
+  if (onSaved) await onSaved(page.url());
   await verifyChapter(page, chapter);
 }
 
 export async function selectDays(root, config) {
-  const folders = (await fs.readdir(root, { withFileTypes: true }))
+  const entries = await fs.readdir(root, { withFileTypes: true });
+  const folders = entries
     .filter((entry) => entry.isDirectory() && /^Day_\d{2}_.+/i.test(entry.name))
     .map((entry) => ({ folder: entry.name, day: entry.name.slice(4, 6) }))
     .sort((a, b) => a.day.localeCompare(b.day));
   if (new Set(folders.map((item) => item.day)).size !== folders.length) {
     throw new Error("Più cartelle del corso hanno lo stesso numero di giorno.");
   }
-  const selected = config.days.map((day) => String(day).padStart(2, "0"));
+  if (config.days !== false && !Array.isArray(config.days)) throw new Error("Configurazione giorni non valida.");
+  const selected = (config.days || []).map((day) => String(day).padStart(2, "0"));
   if (new Set(selected).size !== selected.length ||
       selected.some((day) => !folders.some((item) => item.day === day))) {
     throw new Error("Configurazione giorni non valida o duplicata.");
   }
-  const days = folders.filter((item) => !selected.length || selected.includes(item.day));
-  if (!days.length) throw new Error("Nessuna cartella Day trovata.");
+  const days = config.days === false ? [] : folders.filter((item) => !selected.length || selected.includes(item.day));
+  if (config.days !== false && !days.length) throw new Error("Nessuna cartella Day trovata.");
   for (const key of Object.keys(config.chapters)) {
-    if (!folders.some((item) => item.day === key)) {
+    const isExtra = entries.some((entry) => entry.isDirectory() && /^Extra_.+/i.test(entry.name) && entry.name === key);
+    if (!folders.some((item) => item.day === key) && !isExtra) {
       throw new Error(`Giorno non valido nella selezione dei capitoli: ${key}.`);
     }
   }
@@ -403,6 +433,37 @@ export async function selectDays(root, config) {
     throw new Error("Più giorni selezionati puntano alla stessa sezione Moodle.");
   }
   return days;
+}
+
+export function selectExtras(modules, config) {
+  if (!Array.isArray(config.extras) || new Set(config.extras).size !== config.extras.length) {
+    throw new Error("Configurazione Extra non valida o duplicata.");
+  }
+  return config.extras.map((folder) => {
+    const module = modules.find((item) => item.day === null && item.folder === folder);
+    if (!module) throw new Error(`Modulo Extra non trovato: ${folder}.`);
+    return { ...module };
+  });
+}
+
+export function resolveExtraSections(extras, sections, reservedIds) {
+  const used = new Set(reservedIds.map(String));
+  const missing = [];
+  for (const extra of extras) {
+    const matches = sections.filter((section) => section.title.normalize("NFC") === extra.title.normalize("NFC"));
+    if (matches.length > 1) throw new Error(`La sezione Moodle "${extra.title}" è duplicata; pubblicazione non avviata.`);
+    if (!matches.length) {
+      delete extra.sectionUrl;
+      missing.push(extra);
+      continue;
+    }
+    if (used.has(String(matches[0].id))) {
+      throw new Error(`La sezione Moodle "${extra.title}" è già associata a un altro modulo.`);
+    }
+    used.add(String(matches[0].id));
+    extra.sectionUrl = `${ORIGIN}/course/section.php?id=${matches[0].id}`;
+  }
+  return missing;
 }
 
 export function dayTitles(courseMap, days) {
@@ -525,15 +586,62 @@ export async function renameSection(page, title) {
   }, title, { timeout: 30_000 });
 }
 
+export async function createExtraSection(page, extra, reservedIds, courseUrl = COURSE_URL) {
+  await openSection(page, courseUrl);
+  const before = await sectionIndex(page);
+  if (!resolveExtraSections([extra], before, reservedIds).length) {
+    throw new Error(`La sezione "${extra.title}" è comparsa dopo il controllo iniziale; ripeti la pubblicazione per verificarne le attività.`);
+  }
+  const add = page.locator('#course-addsection [data-action="addSection"]');
+  if (await add.count() !== 1 || !(await add.isVisible())) {
+    throw new Error(`Pulsante Moodle per aggiungere la sezione "${extra.title}" non disponibile o non univoco.`);
+  }
+  const ids = before.map((section) => section.id);
+  await add.click();
+  try {
+    await page.waitForFunction((previous) => {
+      const ids = new Set(previous);
+      return [...document.querySelectorAll('li[data-for="section"][data-id]')]
+        .some((element) => !ids.has(element.getAttribute("data-id")));
+    }, ids, { timeout: 30_000 });
+  } catch (error) {
+    throw new Error(`Moodle non ha confermato la creazione di "${extra.title}": ${error.message}. Controlla il corso prima di riprovare.`);
+  }
+  const after = await sectionIndex(page);
+  const created = after.filter((section) => !ids.includes(section.id));
+  if (created.length !== 1 || before.some((section) => !after.some((item) => item.id === section.id))) {
+    throw new Error(`Impossibile identificare univocamente la nuova sezione "${extra.title}"; controlla il corso prima di riprovare.`);
+  }
+  const id = created[0].id;
+  const sectionUrl = `${ORIGIN}/course/section.php?id=${id}`;
+  try {
+    await openSection(page, sectionUrl);
+    await renameSection(page, extra.title);
+    await openSection(page, courseUrl);
+    const sections = await sectionIndex(page);
+    if (resolveExtraSections([extra], sections, reservedIds).length || extra.sectionUrl !== sectionUrl) {
+      throw new Error("il titolo o l'ID della sezione non corrispondono");
+    }
+  } catch (error) {
+    throw new Error(`Sezione creata con ID ${id}, ma non verificata come "${extra.title}": ${error.message}. Controlla e rinomina la sezione prima di riprovare.`);
+  }
+  console.log(`Creata sezione Moodle: ${extra.title} (ID ${id})`);
+}
+
 async function saveLinkMap(map) {
   await fs.writeFile(path.join(ROOT, "moodle-links.json"), `${JSON.stringify(map, null, 2)}\n`, "utf8");
 }
 
 async function loadDay(day) {
   const chapters = await loadChapters(ROOT, day.folder);
-  const selection = PUBLISH.chapters[day.day];
+  const selection = PUBLISH.chapters[day.day ?? day.folder];
+  if (selection !== undefined && (!Array.isArray(selection) || !selection.length ||
+      new Set(selection).size !== selection.length ||
+      selection.some((number) => !Number.isInteger(number) || number < 1))) {
+    throw new Error(`Selezione capitoli non valida per ${day.folder}.`);
+  }
   if (selection && selection.some((number) => !chapters.some((chapter) => chapter.number === number))) {
-    throw new Error(`Capitolo inesistente nella selezione di Day ${day.day}.`);
+    throw new Error(`Capitolo inesistente nella selezione di ${day.folder}.`);
   }
   return { all: chapters, selected: chapters.filter((chapter) => !selection || selection.includes(chapter.number)) };
 }
@@ -656,7 +764,8 @@ async function confirmReplacement(days, sections) {
   console.log("\nContenuti Moodle da eliminare prima della pubblicazione:");
   console.log("ATTENZIONE: verranno eliminati anche eventuali dati degli studenti e allegati.");
   for (const day of days) {
-    console.log(`Day ${day.day}: ${day.replaced.length ? day.replaced.map((item) => `[${item.type}] ${item.title} (ID ${item.id})`).join(", ") : "(nessuna)"}`);
+    const description = day.sectionUrl ? "(nessuna)" : "(nuova sezione da creare)";
+    console.log(`${day.title}: ${day.replaced.length ? day.replaced.map((item) => `[${item.type}] ${item.title} (ID ${item.id})`).join(", ") : description}`);
   }
   console.log(`Sezioni senza corrispondenza nella repository: ${sections.length
     ? sections.map((section) => `${section.title} (ID ${section.id})`).join(", ")
@@ -673,16 +782,82 @@ async function confirmReplacement(days, sections) {
   }
 }
 
-async function main() {
+export async function savedChapter(root, source, linkMap, modules) {
+  const parts = source.replaceAll("\\", "/").split("/");
+  if (parts.length !== 2 || !modules.some((item) => item.folder === parts[0]) ||
+      !/^\d{2}_.+\.md$/i.test(parts[1])) {
+    throw new Error("Indica un file Markdown di un modulo Day/Extra del corso.");
+  }
+  const key = parts.join("/");
+  const mapped = linkMap[key];
+  if (!mapped) throw new Error(`Nessun URL Moodle nella mappa per ${key}.`);
+  const url = new URL(mapped, ORIGIN);
+  if (url.origin !== ORIGIN || url.pathname !== "/mod/page/view.php" ||
+      !/^\d+$/.test(url.searchParams.get("id") || "")) {
+    throw new Error(`Indirizzo Moodle non valido per ${key}: ${mapped}`);
+  }
+  const markdown = await fs.readFile(path.join(root, ...parts), "utf8");
+  const match = markdown.match(/^>\s*\*\*Argomento:\*\*\s*(.+?)\s*$/m);
+  if (!match) throw new Error(`Titolo Argomento mancante in ${key}.`);
+  const html = await fs.readFile(path.join(root, "tinymce-html", parts[0], parts[1].replace(/\.md$/i, ".html")), "utf8");
+  if (!html.trim()) throw new Error(`HTML generato vuoto per ${key}.`);
+  return { title: match[1].trim(), html, url: url.href };
+}
+
+async function login(page) {
+  await page.goto(COURSE_URL, { waitUntil: "domcontentloaded" });
+  if (new URL(page.url()).pathname !== "/course/view.php") {
+    console.log("Accedi a Moodle nella finestra Edge con un account abilitato alla modifica, completando l'accesso Azure.");
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      await prompt.question("Quando hai completato l'accesso, premi Invio per proseguire (Ctrl+C per annullare): ");
+    } finally {
+      prompt.close();
+    }
+  }
+}
+
+async function verifySaved(source) {
+  const courseMap = await fs.readFile(path.join(ROOT, "COURSE_MAP.md"), "utf8");
+  const modules = await discoverModules(ROOT, courseMap);
+  const linkMap = JSON.parse(await fs.readFile(path.join(ROOT, "moodle-links.json"), "utf8"));
+  const chapter = await savedChapter(ROOT, source, linkMap, modules);
+  const browser = await chromium.launch({ channel: "msedge", headless: false });
+  try {
+    const page = await browser.newPage();
+    await login(page);
+    await page.goto(chapter.url, { waitUntil: "load" });
+    if (new URL(page.url()).origin !== ORIGIN || new URL(page.url()).pathname !== "/mod/page/view.php" ||
+        new URL(page.url()).searchParams.get("id") !== new URL(chapter.url).searchParams.get("id")) {
+      throw new Error(`Pagina Moodle non accessibile: ${chapter.url}. Controlla l'accesso e la mappa.`);
+    }
+    await verifyChapter(page, chapter);
+    console.log(`Pagina salvata verificata: ${chapter.title}`);
+  } finally {
+    await browser.close();
+  }
+}
+
+async function main(args = process.argv.slice(2)) {
   if (!process.stdin.isTTY) {
     throw new Error("Esegui npm run publish in un terminale interattivo di VS Code per completare l'accesso e confermare la sostituzione.");
+  }
+  if (args.length) {
+    if (args.length !== 2 || args[0] !== "--verify-saved") {
+      throw new Error("Uso: npm run publish -- [--verify-saved <cartella\\capitolo.md>]");
+    }
+    await verifySaved(args[1]);
+    return;
   }
   const days = await selectDays(ROOT, PUBLISH);
   const courseMap = await fs.readFile(path.join(ROOT, "COURSE_MAP.md"), "utf8");
   const modules = await discoverModules(ROOT, courseMap);
+  const extras = selectExtras(modules, PUBLISH);
   const titles = dayTitles(courseMap, days);
   for (const day of days) day.title = titles.get(day.day);
-  for (const day of days) await convertCourse({ root: ROOT, source: day.folder });
+  days.push(...extras);
+  if (!days.length) throw new Error("Nessun modulo selezionato.");
+  for (const day of days) await convertCourse({ root: ROOT, source: day.folder, highlightCode: false });
   for (const day of days) day.chapters = await loadDay(day);
   if (days.some((day) => day.chapters.selected.some((chapter) => chapter.html.includes("@@PLUGINFILE@@/")))) {
     zipCheckpoints({ root: ROOT });
@@ -699,18 +874,18 @@ async function main() {
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
-    await page.goto(days[0].sectionUrl, { waitUntil: "domcontentloaded" });
-    if (page.url() !== days[0].sectionUrl) {
-      console.log("Accedi a Moodle nella finestra Edge con un account abilitato alla modifica, completando l'accesso Azure.");
-      const prompt = createInterface({ input: process.stdin, output: process.stdout });
-      try {
-        await prompt.question("Quando hai completato l'accesso, premi Invio per proseguire (Ctrl+C per annullare): ");
-      } finally {
-        prompt.close();
-      }
-    }
+    await login(page);
+
+    await openSection(page, COURSE_URL);
+    const courseSections = await sectionIndex(page);
+    const missingExtras = resolveExtraSections(extras, courseSections, Object.values(PUBLISH.sections));
 
     for (const day of days) {
+      if (missingExtras.includes(day)) {
+        day.existing = [];
+        day.replaced = [];
+        continue;
+      }
       await openSection(page, day.sectionUrl);
       day.existing = await activityIndex(page);
       if (PUBLISH.resume) {
@@ -720,16 +895,16 @@ async function main() {
         day.replaced = activitiesToReplace(day.existing, day.chapters, linkMap, day.folder);
       }
       if (day.replaced.some((item) => item.type === "subsection")) {
-        throw new Error(`Day ${day.day} contiene sottosezioni: la loro eliminazione automatica non è supportata.`);
+        throw new Error(`${day.title} contiene sottosezioni: la loro eliminazione automatica non è supportata.`);
       }
       if (day.replaced.some((item) => !item.deletable)) {
-        throw new Error(`Alcune attività di Day ${day.day} non possono essere eliminate con questo account.`);
+        throw new Error(`Alcune attività di ${day.title} non possono essere eliminate con questo account.`);
       }
       const retained = day.existing.filter((item) => item.type === "page" && !day.replaced.includes(item));
       checkChapterOrder(retained, day.chapters.all);
     }
     await page.goto(COURSE_URL, { waitUntil: "load" });
-    const sectionsToRemove = sectionsToDelete(await sectionIndex(page), modules, PUBLISH.sections);
+    const sectionsToRemove = sectionsToDelete(courseSections, modules, PUBLISH.sections);
     if (sectionsToRemove.some((section) => !section.deletable)) {
       throw new Error("Alcune sezioni senza corrispondenza non sono eliminabili con questo account.");
     }
@@ -737,6 +912,10 @@ async function main() {
       console.log("Ripresa: le pagine già pubblicate nei moduli locali saranno mantenute; verranno eliminate solo le sezioni estranee esplicitamente confermate.");
     }
     await confirmReplacement(days, sectionsToRemove);
+
+    for (const extra of missingExtras) {
+      await createExtraSection(page, extra, Object.values(PUBLISH.sections));
+    }
 
     for (const section of sectionsToRemove) {
       await deleteCourseSection(page, section, COURSE_URL);
@@ -775,24 +954,25 @@ async function main() {
         const next = day.chapters.all.slice(day.chapters.all.indexOf(chapter) + 1)
           .map((item) => retained.find((entry) => entry.title === item.title)).find(Boolean);
         await createPage(page, next?.id);
-        await publishChapter(page, chapter);
-        const currentId = new URL(page.url()).searchParams.get("id");
-        if (!currentId) throw new Error(`ID Moodle mancante per "${chapter.title}".`);
-        linkMap[`${day.folder}/${chapter.source}`] = `${ORIGIN}/mod/page/view.php?id=${currentId}`;
-        await saveLinkMap(linkMap);
+        await publishChapter(page, chapter, async (url) => {
+          const currentId = new URL(url).searchParams.get("id");
+          if (!currentId) throw new Error(`ID Moodle mancante per "${chapter.title}".`);
+          linkMap[`${day.folder}/${chapter.source}`] = `${ORIGIN}/mod/page/view.php?id=${currentId}`;
+          await saveLinkMap(linkMap);
+        });
         await openSection(page, day.sectionUrl);
       }
       checkChapterOrder(await pageIndex(page), day.chapters.all);
     }
 
     for (const day of days) {
-      await convertCourse({ root: ROOT, source: day.folder });
+      await convertCourse({ root: ROOT, source: day.folder, highlightCode: false });
       const chapters = await loadDay(day);
       for (const chapter of chapters.selected) {
         const url = new URL(linkMap[`${day.folder}/${chapter.source}`]);
         await editPage(page, url.searchParams.get("id"));
         await publishChapter(page, chapter);
-        console.log(`Salvato e verificato: Day ${day.day} — ${chapter.title}`);
+        console.log(`Salvato e verificato: ${day.title} — ${chapter.title}`);
       }
     }
     console.log("Pubblicazione completata.");

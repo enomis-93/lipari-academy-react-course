@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { convertCourse } from "../convert-to-tinymce.mjs";
+import { textOf } from "./helpers.mjs";
 
 function makeCourse(linkMap = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "corso di prova "));
@@ -36,6 +37,34 @@ test("ogni pagina termina con lo script del Copy", async () => {
   assert.equal(html.split("<script>").length - 1, 1);
   assert.ok(html.includes("copy-code-btn"));
   assert.ok(html.trimEnd().endsWith("</script>"));
+});
+
+test("la conversione per Moodle protegge il codice dai collegamenti automatici senza alterarlo", async (t) => {
+  const root = makeCourse();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const code = 'const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";\n' +
+    'class ApiError extends Error {\n  constructor(message) { super(message); }\n}\n' +
+    'useEffect(() => {});\nconst markup = "<span style=\\"color:red\\">" + a && b;\n';
+  fs.writeFileSync(path.join(root, "Day_01_Prova", "01_Primo.md"),
+    `# Corso\n\n\`\`\`javascript\n${code}\`\`\`\n`);
+  await convertCourse({ root, source: "Day_01_Prova", highlightCode: false });
+  const html = read(root, "Day_01_Prova", "01_Primo.html");
+  const inside = html.match(/<pre\b[^>]*><code>([\s\S]*?)<\/code><\/pre>/)[1];
+  assert.match(inside, /^<span class="nolink">[\s\S]*<\/span>$/);
+  assert.equal((inside.match(/<span\b/g) || []).length, 1);
+  assert.equal(textOf(inside), code.trimEnd());
+  const filterIgnore = /<span(\s[^>]*?)?class="nolink"(\s[^>]*?)?>[\s\S]*?<\/span>/gi;
+  const protectedRegions = [];
+  const filtered = html.replace(filterIgnore, (match) => {
+    protectedRegions.push(match);
+    return `#PROTECTED${protectedRegions.length - 1}#`;
+  }).replaceAll("useEffect", '<a class="autolink">useEffect</a>')
+    .replace(/#PROTECTED(\d+)#/g, (_, index) => protectedRegions[Number(index)]);
+  assert.equal(textOf(filtered.match(/<pre\b[^>]*><code>([\s\S]*?)<\/code><\/pre>/)[1]), code.trimEnd());
+  assert.ok(html.includes('class="copy-code-btn"'));
+  assert.ok(html.includes("navigator.clipboard"));
+  await convertCourse({ root, source: "Day_01_Prova" });
+  assert.match(read(root, "Day_01_Prova", "01_Primo.html"), /<pre\b[^>]*><code><span style=/);
 });
 
 test("il report elenca i link da collegare", async () => {
